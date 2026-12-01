@@ -1,7 +1,13 @@
 name: Comment on the pull request
 
+# pull_request_target, not pull_request: a pull request from a fork gets a
+# read-only GITHUB_TOKEN under pull_request, so posting the comment fails with
+# "Resource not accessible by integration". pull_request_target runs the base
+# branch's workflow with the base repository's token.
+# This is safe only because the called workflow never checks out or runs code
+# from the pull request. Do not add steps that do.
 on:
-  pull_request:
+  pull_request_target:
     types:
       - opened
     branches:
