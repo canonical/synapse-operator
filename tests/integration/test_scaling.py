@@ -336,6 +336,76 @@ def _get_service_addresses(namespace: str, name: str) -> list[str]:
     )
 
 
+async def _wait_for_main_service(
+    namespace: str, name: str, replaced_uid: typing.Optional[str] = None
+) -> typing.Optional[kubernetes.client.V1Service]:
+    """Wait until the Service that routes to the main unit exists and has a cluster IP.
+
+    Args:
+        namespace: the Service's namespace, which is the model name.
+        name: the Service name.
+        replaced_uid: the UID of a deleted Service that the new one replaces.
+
+    Returns:
+        The Service, or None if there is none within five minutes.
+    """
+    for _ in range(30):
+        service = _get_main_service(namespace, name)
+        if service and service.spec.cluster_ip and service.metadata.uid != replaced_uid:
+            return service
+        await asyncio.sleep(10)
+    return None
+
+
+def _may_create_services(namespace: str, app_name: str) -> bool:
+    """Check if Kubernetes lets the charm create Services, which it does for a trusted one.
+
+    Args:
+        namespace: the application's namespace, which is the model name.
+        app_name: the application name, which is also the name of its service account.
+
+    Returns:
+        True if the charm's service account may create Services in the namespace.
+    """
+    review = kubernetes.client.AuthorizationV1Api().create_subject_access_review(
+        kubernetes.client.V1SubjectAccessReview(
+            spec=kubernetes.client.V1SubjectAccessReviewSpec(
+                user=f"system:serviceaccount:{namespace}:{app_name}",
+                resource_attributes=kubernetes.client.V1ResourceAttributes(
+                    namespace=namespace, verb="create", resource="services"
+                ),
+            )
+        )
+    )
+    return bool(review.status.allowed)
+
+
+async def _remove_trust_and_main_service(
+    ops_test: OpsTest, namespace: str, app: Application, service_name: str
+) -> None:
+    """Put the application back as it was deployed: not trusted, and without the Service.
+
+    Removing the trust isn't enough, because the charm may still patch a Service that exists,
+    and keeps using it. Without trust it can't create the Service again once it is deleted, and
+    the leader's next update-status sends the units back to the main unit's pod address.
+
+    Args:
+        ops_test: the pytest-operator helper.
+        namespace: the application's namespace, which is the model name.
+        app: the application.
+        service_name: the name of the Service that routes to the main unit.
+    """
+    await ops_test.juju("trust", app.name, "--remove", "--scope=cluster")
+    for _ in range(30):
+        if not _may_create_services(namespace, app.name):
+            break
+        await asyncio.sleep(10)
+    assert ops_test.model
+    await ops_test.model.wait_for_idle(idle_period=30, apps=[app.name])
+    if _get_main_service(namespace, service_name):
+        kubernetes.client.CoreV1Api().delete_namespaced_service(service_name, namespace)
+
+
 async def _get_nginx_main_location(ops_test: OpsTest, unit_name: str) -> str:
     """Get the NGINX configuration for requests that go to the main unit.
 
@@ -382,9 +452,14 @@ async def test_synapse_nginx_reaches_replaced_main_unit_through_service(
     """
     arrange: integrate Synapse with Redis, scale to two units, and trust the application, so that
         the charm creates the Service that routes to the main unit.
-    act: delete the main unit's pod, so that Kubernetes replaces it.
-    assert: NGINX on the other unit sends the main unit's requests to the Service, the Service
-        routes to the new pod only, and NGINX on every unit reaches the main unit.
+    act: delete the main unit's pod, so that Kubernetes replaces it. Then delete the Service.
+        Afterwards, remove the trust and the Service, which leaves the application as it was for
+        the tests that follow.
+    assert: NGINX on the other unit sends the main unit's requests to the cluster IP of the
+        Service, the Service keeps that IP and routes to the new pod only, and NGINX on every
+        unit reaches the main unit. The leader's next update-status creates the deleted Service
+        again, and NGINX on the other unit moves to its new cluster IP. Without trust and the
+        Service, NGINX on the other unit goes back to the main unit's pod address.
     """
     await model.wait_for_idle(
         idle_period=30, apps=[synapse_app.name, redis_app.name], status=ACTIVE_STATUS_NAME
@@ -395,42 +470,77 @@ async def test_synapse_nginx_reaches_replaced_main_unit_through_service(
     )
     kubernetes.config.load_kube_config()
     pod_names = [f"{synapse_app.name}-{number}" for number in range(2)]
-    service_name = f"{synapse_app.name}-main"
+    service_name = f"{synapse_app.name}-main-unit"
+    other_unit = f"{synapse_app.name}/1"
 
     trust = await ops_test.juju("trust", synapse_app.name, "--scope=cluster")
     assert trust[0] == 0, f"juju trust failed: {trust[2]}"
-    proxy_pass = f"proxy_pass http://{service_name}:8008;"
-    other_unit = f"{synapse_app.name}/1"
+    # Deleting the Service changes nothing in Juju, so the charm notices it on update-status.
+    await model.set_config({"update-status-hook-interval": "1m"})
+    try:
+        service = await _wait_for_main_service(model_name, service_name)
+        assert service, f"there's no Service {service_name}"
+        assert service.spec.selector == {
+            "app.kubernetes.io/name": synapse_app.name,
+            "statefulset.kubernetes.io/pod-name": pod_names[0],
+        }
+        proxy_pass = f"proxy_pass http://{service.spec.cluster_ip}:8008;"
+        assert await _nginx_uses(
+            ops_test, other_unit, proxy_pass
+        ), f"NGINX on {other_unit} doesn't use the Service"
+        await model.wait_for_idle(
+            idle_period=30,
+            apps=[synapse_app.name],
+            status=ACTIVE_STATUS_NAME,
+            wait_for_exact_units=2,
+        )
+        old_main_pod = _get_pod(model_name, pod_names[0])
+        assert old_main_pod, f"there's no pod {pod_names[0]}"
+
+        kubernetes.client.CoreV1Api().delete_namespaced_pod(
+            name=pod_names[0], namespace=model_name
+        )
+        main_pod = await _wait_for_replaced_pod(
+            model_name, pod_names[0], old_main_pod.metadata.uid
+        )
+
+        assert main_pod, f"{pod_names[0]} wasn't replaced by a pod with an IP"
+        await model.wait_for_idle(
+            idle_period=30,
+            apps=[synapse_app.name],
+            status=ACTIVE_STATUS_NAME,
+            wait_for_exact_units=2,
+        )
+        service = _get_main_service(model_name, service_name)
+        assert service and proxy_pass == f"proxy_pass http://{service.spec.cluster_ip}:8008;"
+        assert _get_service_addresses(model_name, service_name) == [main_pod.status.pod_ip]
+        assert proxy_pass in await _get_nginx_main_location(
+            ops_test, other_unit
+        ), f"NGINX on {other_unit} stopped using the Service"
+        for pod_name in pod_names:
+            pod = _get_pod(model_name, pod_name)
+            assert pod and pod.status.pod_ip, f"there's no pod {pod_name} with an IP"
+            assert await _nginx_reaches_main_unit(
+                pod.status.pod_ip, synapse_app.name
+            ), f"NGINX on {pod_name} doesn't reach the main unit through {service_name}"
+
+        kubernetes.client.CoreV1Api().delete_namespaced_service(service_name, model_name)
+        service = await _wait_for_main_service(model_name, service_name, service.metadata.uid)
+
+        assert service, f"the deleted Service {service_name} wasn't created again"
+        assert await _nginx_uses(
+            ops_test, other_unit, f"proxy_pass http://{service.spec.cluster_ip}:8008;"
+        ), f"NGINX on {other_unit} doesn't use the new Service"
+    finally:
+        await _remove_trust_and_main_service(ops_test, model_name, synapse_app, service_name)
+
     assert await _nginx_uses(
-        ops_test, other_unit, proxy_pass
-    ), f"NGINX on {other_unit} doesn't use the Service"
+        ops_test,
+        other_unit,
+        f"proxy_pass http://{pod_names[0]}.{synapse_app.name}-endpoints:8008;",
+    ), f"NGINX on {other_unit} still uses the Service"
+    assert not _get_main_service(model_name, service_name), f"{service_name} is back"
+    await model.set_config({"update-status-hook-interval": "5m"})
     await model.wait_for_idle(
         idle_period=30, apps=[synapse_app.name], status=ACTIVE_STATUS_NAME, wait_for_exact_units=2
     )
-
-    service = _get_main_service(model_name, service_name)
-    assert service, f"there's no Service {service_name}"
-    assert service.spec.selector == {
-        "app.kubernetes.io/name": synapse_app.name,
-        "statefulset.kubernetes.io/pod-name": pod_names[0],
-    }
-    old_main_pod = _get_pod(model_name, pod_names[0])
-    assert old_main_pod, f"there's no pod {pod_names[0]}"
-
-    kubernetes.client.CoreV1Api().delete_namespaced_pod(name=pod_names[0], namespace=model_name)
-    main_pod = await _wait_for_replaced_pod(model_name, pod_names[0], old_main_pod.metadata.uid)
-
-    assert main_pod, f"{pod_names[0]} wasn't replaced by a pod with an IP"
-    await model.wait_for_idle(
-        idle_period=30, apps=[synapse_app.name], status=ACTIVE_STATUS_NAME, wait_for_exact_units=2
-    )
-    assert _get_service_addresses(model_name, service_name) == [main_pod.status.pod_ip]
-    assert proxy_pass in await _get_nginx_main_location(
-        ops_test, other_unit
-    ), f"NGINX on {other_unit} stopped using the Service"
-    for pod_name in pod_names:
-        pod = _get_pod(model_name, pod_name)
-        assert pod and pod.status.pod_ip, f"there's no pod {pod_name} with an IP"
-        assert await _nginx_reaches_main_unit(
-            pod.status.pod_ip, synapse_app.name
-        ), f"NGINX on {pod_name} doesn't reach the main unit through {service_name}"

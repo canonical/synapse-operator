@@ -4,6 +4,9 @@ cryptography ==50.0.2
 deepdiff ==9.1.0
 dpcharmlibs-interfaces ==1.2.2
 email-validator ==2.4.0
+# The HTTP client of lightkube, which main_service imports for its errors and timeout.
+# 2.14.0 is the last release for Python 3.10, which the charm's 22.04 base has.
+httpx2 ==2.14.0
 jinja2 ==3.1.6
 jsonschema ==4.26.0
 lightkube ==1.0.2

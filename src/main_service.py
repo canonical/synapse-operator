@@ -23,6 +23,14 @@ logging.getLogger("httpx2").setLevel(logging.WARNING)
 # The ports that NGINX sends requests for the main unit to. The second one is Mjolnir's web API,
 # which receives abuse reports. See mjolnir_production.yaml.
 PORTS = {"synapse": synapse.SYNAPSE_PORT, "mjolnir": 9999}
+# The label that Juju puts on everything a charm creates, with the application's name. Juju
+# deletes what carries it when the application is removed.
+CREATED_BY_LABEL = "app.juju.is/created-by"
+# Seconds to wait for the API server to accept a connection, and then to answer, so that a hook
+# isn't held up for long. Giving up costs little, because the leader rechecks the Service on the
+# next update-status.
+API_CONNECT_TIMEOUT = 5.0
+API_TIMEOUT = 10.0
 FORBIDDEN = 403
 NOT_FOUND = 404
 
@@ -44,10 +52,11 @@ class MainService:  # pylint: disable=too-few-public-methods
 
     NGINX on every unit looks up the main unit's address only when it starts. A pod gets a new
     IP when it is replaced, but a Service keeps its cluster IP, and Kubernetes points it at the
-    new pod. So NGINX can keep the address it looked up for as long as the Service exists.
+    new pod. So NGINX can keep sending requests to the cluster IP for as long as the Service
+    exists.
 
     Attributes:
-        name: the name of the Service, which is also its DNS name inside the namespace.
+        name: the name of the Service.
     """
 
     def __init__(self, app_name: str, namespace: str, unit_name: str) -> None:
@@ -61,7 +70,9 @@ class MainService:  # pylint: disable=too-few-public-methods
         self._app_name = app_name
         self._namespace = namespace
         self._pod_name = unit_name.replace("/", "-")
-        self.name = f"{app_name}-main"
+        # Juju names an application's own Service after the application, so the suffix makes
+        # this name one that another application in the model is unlikely to have.
+        self.name = f"{app_name}-main-unit"
 
     def ensure(self) -> str:
         """Create the Service, or put it back as it should be.
@@ -84,9 +95,10 @@ class MainService:  # pylint: disable=too-few-public-methods
                 field_manager=self._app_name,
                 # The API server is inside the cluster, so it is never behind the model's proxy.
                 trust_env=False,
+                timeout=httpx2.Timeout(API_TIMEOUT, connect=API_CONNECT_TIMEOUT),
             )
             existing = self._get(client)
-            if existing is not None and not self._owners(existing):
+            if existing is not None and not self._is_ours(existing):
                 raise MainServiceConflictError(
                     f"The Service {self.name} exists and doesn't belong to {self._app_name}"
                 )
@@ -120,6 +132,23 @@ class MainService:  # pylint: disable=too-few-public-methods
             if exc.status.code == NOT_FOUND:
                 return None
             raise
+
+    def _is_ours(self, service: Service) -> bool:
+        """Check if this application created a Service.
+
+        The StatefulSet owns the Service, but Kubernetes removes that reference when the
+        StatefulSet is deleted without its dependents, as Juju does to change the application's
+        storage. Juju's label stays, and applying the Service puts the reference back.
+
+        Args:
+            service: the Service.
+
+        Returns:
+            True if the application's StatefulSet owns the Service, or Juju labelled it as
+            created by the application.
+        """
+        labels = (service.metadata.labels if service.metadata else None) or {}
+        return bool(self._owners(service)) or labels.get(CREATED_BY_LABEL) == self._app_name
 
     def _owners(self, resource: Pod | Service) -> list[OwnerReference]:
         """Get the references that say the application's StatefulSet owns a resource.

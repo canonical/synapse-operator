@@ -85,3 +85,46 @@ redis:redis                               synapse:redis                         
 redis:redis-peers                         redis:redis-peers                         redis-peers          peer     
 synapse:synapse-peers                     synapse:synapse-peers                     synapse-instance     peer 
 ```
+
+## Route to the main unit through a Kubernetes Service (optional)
+
+NGINX on every unit sends some requests to the main unit, which is always unit 0. By default,
+NGINX uses the address of the main unit's pod. That address changes when the pod is replaced,
+for example during a refresh, and the other units then restart NGINX to find the new one.
+
+If you trust the application, the charm creates a Kubernetes Service named
+`<application>-main-unit` that routes to the main unit's pod. The Service keeps its cluster IP
+when the pod is replaced, so the other units don't restart NGINX.
+
+```{warning}
+`juju trust` with `--scope=cluster` isn't limited to Services. It lets the charm read and change
+every resource in every namespace of the cluster, including Secrets. Trust the application only
+if that is acceptable for your cluster. Without trust, the charm keeps using the address of the
+main unit's pod.
+```
+
+Run the following command.
+
+```
+juju trust synapse --scope=cluster
+```
+
+Check that the Service exists. Replace `<model>` with the name of the Juju model.
+
+```
+kubectl get service synapse-main-unit --namespace <model>
+```
+
+The leader unit creates the Service, and checks it again on every `update-status` hook, which
+Juju runs every five minutes by default. If the Service is deleted or changed, or if the leader
+couldn't create it at first, the leader puts it in place on its next check.
+
+To stop using the Service, remove the trust and delete the Service.
+
+```
+juju trust synapse --remove --scope=cluster
+kubectl delete service synapse-main-unit --namespace <model>
+```
+
+On its next `update-status` hook, the leader moves the units back to the address of the main
+unit's pod.

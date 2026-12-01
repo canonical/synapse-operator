@@ -52,6 +52,11 @@
       "separateMajorMinor": false
     },
     {
+      "description": "httpx2 2.15.0 and later need Python 3.11. The charm's 22.04 base has Python 3.10.",
+      "matchPackageNames": ["httpx2"],
+      "allowedVersions": "<2.15.0"
+    },
+    {
       "enabled": true,
       "matchDatasources": [
         "docker"
