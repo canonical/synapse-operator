@@ -104,8 +104,8 @@ _Interface_: `redis`
 
 _Supported charms_: [redis-k8s](https://charmhub.io/redis-k8s)
 
-Integrating Synapse with Redis is required by horizontal scaling the charm.
-If the integration is not present, the charm will be blocked.
+Integrating Synapse with Redis or Valkey is required by horizontal scaling the charm.
+If neither integration is present, the charm will be blocked.
 
 See more information in [Scaling synapse via workers](https://matrix-org.github.io/synapse/latest/workers.html) in documentation repository for Synapse.
 
@@ -159,3 +159,25 @@ For the smtp-integrator, insecure configurations with `transport_security=none` 
 authenticated connections with `auth_type=none` are not supported.
 
 See more information in {ref}`Charm Architecture <reference_charm_architecture>`.
+
+## `valkey`
+
+_Interface_: `valkey_client`
+
+_Supported charms_: [valkey](https://charmhub.io/valkey)
+
+Valkey replaces Redis for horizontal scaling. When Synapse is integrated with both,
+it uses Valkey, so you can add Valkey first and remove Redis later.
+
+Integrate Synapse with a Valkey deployment of its own. The charm asks Valkey for
+every key and channel, so Synapse can read and change what any other application
+stores in the same Valkey.
+
+The charm doesn't support Valkey's client TLS yet. If client TLS is turned on,
+the charm is blocked, and Synapse uses Redis meanwhile if it is integrated.
+
+Example valkey integrate command:
+
+```
+juju integrate synapse valkey
+```

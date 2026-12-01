@@ -31,6 +31,7 @@ BLOCKED_STATUS_NAME = typing.cast(str, BlockedStatus.name)  # type: ignore
 VALKEY_APP_NAME = "valkey"
 VALKEY_ENDPOINT = f"{VALKEY_APP_NAME}:valkey-client"
 UNITS = 2
+RETRY_HOOKS = "automatically-retry-hooks"
 
 logger = logging.getLogger(__name__)
 
@@ -212,19 +213,23 @@ async def _replace_pod(namespace: str, pod_name: str) -> None:
     await _wait_for_new_pods(namespace, {pod_name: old_uid})
 
 
-async def _wait_for_synapse(model: Model, synapse_app: Application, units: int = UNITS) -> None:
+async def _wait_for_synapse(
+    model: Model, synapse_app: Application, units: int = UNITS, raise_on_error: bool = True
+) -> None:
     """Wait until every Synapse unit is active and idle.
 
     Args:
         model: the Juju model.
         synapse_app: the Synapse application.
         units: the number of units to wait for.
+        raise_on_error: False to keep waiting while a unit is in error, until Juju retries.
     """
     await model.wait_for_idle(
         apps=[synapse_app.name],
         status=ACTIVE_STATUS_NAME,
         idle_period=30,
         wait_for_exact_units=units,
+        raise_on_error=raise_on_error,
         timeout=20 * 60,
     )
 
@@ -486,7 +491,8 @@ async def test_rolling_refresh_on_valkey(
     matrix_data: MatrixData,
 ):
     """
-    arrange: two Synapse units that use Valkey, with no Redis integration.
+    arrange: two Synapse units that use Valkey, with no Redis integration. Juju retries failed
+        hooks, as it does by default.
     act: refresh Synapse to the same charm. Kubernetes replaces the pods one at a time, the
         main unit last, as it does in every refresh and every rollback.
     assert: every pod was replaced. Every unit keeps the same Valkey host, user and password,
@@ -494,13 +500,21 @@ async def test_rolling_refresh_on_valkey(
     """
     uids_before = _pod_uids(model_name, synapse_app.name, UNITS)
     config_before = _cache_config(model_name, synapse_app.name, UNITS)
-
-    return_code, _, stderr = await ops_test.juju(
-        "refresh", synapse_app.name, "--path", f"./{synapse_charm}"
-    )
-    assert return_code == 0, stderr
-    await _wait_for_new_pods(model_name, uids_before)
-    await _wait_for_synapse(model, synapse_app)
+    # The CI controller doesn't retry failed hooks, and a refresh can fail one: a replaced unit
+    # restarts NGINX while the main unit's pod is being replaced too, and NGINX doesn't start
+    # when it can't look up the main unit's name. Juju retries the hook by default, and the
+    # retry succeeds once the main unit's new pod is there.
+    retry_hooks = (await model.get_config())[RETRY_HOOKS]
+    await model.set_config({RETRY_HOOKS: "true"})
+    try:
+        return_code, _, stderr = await ops_test.juju(
+            "refresh", synapse_app.name, "--path", f"./{synapse_charm}"
+        )
+        assert return_code == 0, stderr
+        await _wait_for_new_pods(model_name, uids_before)
+        await _wait_for_synapse(model, synapse_app, raise_on_error=False)
+    finally:
+        await model.set_config({RETRY_HOOKS: retry_hooks})
 
     assert _cache_config(model_name, synapse_app.name, UNITS) == config_before
     # Every unit is checked through its own NGINX, and the media file and the account data

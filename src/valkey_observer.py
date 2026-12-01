@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 VALKEY_RELATION_NAME = "valkey"
 # Synapse uses two pub/sub channels and one key prefix. Valkey turns the resource into the
 # client's key and channel patterns, and refuses to change it on an existing relation, so the
-# charm asks for all of them.
+# charm asks for all of them. Synapse can then read and change every key and channel, so the
+# Valkey deployment must serve Synapse only. The integrations reference says so.
 VALKEY_RESOURCE = "*"
 WAITING_MESSAGE = "Waiting for Valkey"
 TLS_NOT_SUPPORTED_MESSAGE = "Valkey client TLS is not supported"

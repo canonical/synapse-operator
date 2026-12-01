@@ -376,7 +376,7 @@ class SynapseCharm(CharmBaseWithState):
             # ModelError is raised if service not found
             logger.info("mjolnir not found, skipping")
 
-        self.unit.status = ops.ActiveStatus(self._get_cache_message(charm_state))
+        self.unit.status = self._get_running_status(charm_state)
 
     # Integrations
     def get_relation_as_redis_conf(self) -> Optional[RedisConfiguration]:
@@ -431,7 +431,7 @@ class SynapseCharm(CharmBaseWithState):
         if charm_state.redis_required:
             self.unit.status = self._get_missing_cache_status()
         elif isinstance(self.unit.status, ops.ActiveStatus):
-            self.unit.status = ops.ActiveStatus(self._get_cache_message(charm_state))
+            self.unit.status = self._get_running_status(charm_state)
 
     def _get_valkey_problem(self) -> Optional[ValkeyNotUsableError]:
         """Get the reason why the Valkey relation can't be used.
@@ -460,21 +460,26 @@ class SynapseCharm(CharmBaseWithState):
             return ops.WaitingStatus("Waiting for Redis")
         return ops.BlockedStatus("Valkey or Redis integration is required.")
 
-    def _get_cache_message(self, charm_state: CharmState) -> str:
-        """Get the message of an active unit when both Valkey and Redis are related.
+    def _get_running_status(self, charm_state: CharmState) -> ops.StatusBase:
+        """Get the status of a unit whose Synapse runs, with Valkey, Redis or no cache.
 
         Args:
             charm_state: charm state.
 
         Returns:
-            Which of the two is in use and why, or an empty string if there is nothing to say.
+            Blocked if the Valkey relation can't be used until the operator acts, even when
+            Synapse uses Redis meanwhile. Active otherwise. The message says which cache is in
+            use and why.
         """
         problem = self._get_valkey_problem()
         if problem:
-            return f"Using Redis. {problem.msg}" if charm_state.redis_config else problem.msg
+            message = f"Using Redis. {problem.msg}" if charm_state.redis_config else problem.msg
+            if problem.needs_operator:
+                return ops.BlockedStatus(message)
+            return ops.ActiveStatus(message)
         if self._valkey.is_related() and self.model.relations[REDIS_RELATION_NAME]:
-            return "Using Valkey. The redis integration is no longer used"
-        return ""
+            return ops.ActiveStatus("Using Valkey. The redis integration is no longer used")
+        return ops.ActiveStatus()
 
     @inject_charm_state
     def _on_media_credentials_changed(

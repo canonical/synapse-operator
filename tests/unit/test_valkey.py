@@ -182,7 +182,6 @@ def test_valkey_wins_over_redis(
         pytest.param(
             {"credentials": {"password": VALKEY_PASSWORD}}, "Waiting for Valkey", id="no username"
         ),
-        pytest.param({"tls": "true"}, "Valkey client TLS is not supported", id="client TLS"),
     ],
 )
 def test_valkey_not_usable_falls_back_to_redis(
@@ -210,6 +209,56 @@ def test_valkey_not_usable_falls_back_to_redis(
 
     assert redis_section(context, out) == REDIS_SECTION
     assert out.unit_status == testing.ActiveStatus(f"Using Redis. {message}")
+
+
+def test_valkey_tls_falls_back_to_redis_blocked(
+    base_state: dict, postgresql_relation, redis_relation, peers_relation, monkeypatch
+):
+    """
+    arrange: three units, a Redis relation and a Valkey relation with client TLS turned on.
+    act: run config_changed.
+    assert: Synapse is configured for Redis, and the unit is blocked until the operator turns
+        TLS off or removes the Valkey relation.
+    """
+    valkey, secrets = make_valkey(tls="true")
+
+    context, out = run(
+        monkeypatch,
+        base_state,
+        [postgresql_relation, redis_relation, peers_relation, valkey],
+        secrets,
+    )
+
+    assert redis_section(context, out) == REDIS_SECTION
+    assert out.unit_status == testing.BlockedStatus(
+        "Using Redis. Valkey client TLS is not supported"
+    )
+
+
+def test_valkey_tls_turned_off_unblocks(
+    base_state: dict, postgresql_relation, redis_relation, peers_relation, monkeypatch
+):
+    """
+    arrange: three units blocked by Valkey's client TLS, with a Redis relation.
+    act: run config_changed after TLS is turned off.
+    assert: Synapse is configured for Valkey and the unit is active again.
+    """
+    valkey, secrets = make_valkey()
+    base_state["unit_status"] = testing.BlockedStatus(
+        "Using Redis. Valkey client TLS is not supported"
+    )
+
+    context, out = run(
+        monkeypatch,
+        base_state,
+        [postgresql_relation, redis_relation, peers_relation, valkey],
+        secrets,
+    )
+
+    assert redis_section(context, out) == VALKEY_SECTION
+    assert out.unit_status == testing.ActiveStatus(
+        "Using Valkey. The redis integration is no longer used"
+    )
 
 
 @pytest.mark.parametrize(
@@ -352,6 +401,20 @@ def test_single_unit_valkey_not_ready(base_state: dict, postgresql_relation, mon
 
     assert redis_section(context, out) is None
     assert out.unit_status == testing.ActiveStatus("Waiting for Valkey")
+
+
+def test_single_unit_valkey_tls(base_state: dict, postgresql_relation, monkeypatch):
+    """
+    arrange: one unit with a Valkey relation that has client TLS turned on, and no Redis relation.
+    act: run config_changed.
+    assert: Synapse runs without a cache, and the unit is blocked.
+    """
+    valkey, secrets = make_valkey(tls="true")
+
+    context, out = run(monkeypatch, base_state, [postgresql_relation, valkey], secrets, units=1)
+
+    assert redis_section(context, out) is None
+    assert out.unit_status == testing.BlockedStatus("Valkey client TLS is not supported")
 
 
 def test_valkey_relation_broken_goes_back_to_redis(
