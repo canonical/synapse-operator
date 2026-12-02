@@ -10,6 +10,9 @@ from secrets import token_hex
 import pytest
 from ops import pebble, testing
 
+# Importing the fixture here applies it to every test below this directory.
+from tests.fake_kubernetes import kubernetes_fixture  # noqa: F401 pylint: disable=unused-import
+
 
 @pytest.fixture(scope="function", name="base_state")
 def base_state_fixture(tmp_path: Path):

@@ -6,6 +6,7 @@
 """Charm for Synapse on kubernetes."""
 
 import logging
+import time
 import typing
 from typing import Optional
 
@@ -49,6 +50,12 @@ from charm_types import (
     SMTPConfiguration,
 )
 from database_observer import DatabaseObserver
+from main_service import (
+    MainService,
+    MainServiceConflictError,
+    MainServiceError,
+    MainServiceNotPermittedError,
+)
 from matrix_auth_observer import MatrixAuthObserver
 from mjolnir import (
     Mjolnir,
@@ -63,6 +70,10 @@ from valkey_observer import VALKEY_RELATION_NAME, ValkeyNotUsableError, ValkeyOb
 logger = logging.getLogger(__name__)
 
 INGRESS_INTEGRATION_NAME = "ingress"
+MAIN_SERVICE_IP_KEY = "main-service-ip"
+# Seconds before the leader rechecks a refusal to create the main unit's Service. Juju grants
+# the permission apart from the hook that `juju trust` fires, and keeps trying for a minute.
+MAIN_SERVICE_RECHECK_DELAY = 120
 MAIN_UNIT_IP_KEY = "main-unit-ip"
 REDIS_RELATION_NAME = "redis"
 # This constant is updated by Renovate.
@@ -96,6 +107,9 @@ class SynapseCharm(CharmBaseWithState):
     # Consider refactoring if more attributes are added.
     # pylint: disable=too-many-instance-attributes
     on = SynapseCharmEvents()
+    # Kept on the unit and not in the peer relation, because every change of the peer relation
+    # makes the other units reconcile, which restarts NGINX.
+    _stored = ops.StoredState()
 
     def __init__(self, *args: typing.Any) -> None:
         """Construct.
@@ -104,6 +118,7 @@ class SynapseCharm(CharmBaseWithState):
             args: class arguments.
         """
         super().__init__(*args)
+        self._stored.set_default(main_service_recheck_at=None)
         self._backup = BackupObserver(self)
         self._matrix_auth = MatrixAuthObserver(self)
         self._media = S3Requirer(self, relation_name="media")
@@ -112,6 +127,9 @@ class SynapseCharm(CharmBaseWithState):
         self._smtp = SmtpRequires(self, relation_name="smtp")
         self._redis = RedisRequires(self)
         self._valkey = ValkeyObserver(self)
+        self._main_service = MainService(
+            app_name=self.app.name, namespace=self.model.name, unit_name=self.unit.name
+        )
         self.token_service = AdminAccessTokenService(app=self.app, model=self.model)
         # service-hostname is a required field so we're hardcoding to the same
         # value as service-name. service-hostname should be set via Nginx
@@ -139,6 +157,8 @@ class SynapseCharm(CharmBaseWithState):
             self.on[synapse.SYNAPSE_PEER_RELATION_NAME].relation_changed, self._trigger_reconcile
         )
         self.framework.observe(self.on.synapse_pebble_ready, self._trigger_reconcile)
+        self.framework.observe(self.on.update_status, self._on_update_status)
+        self.framework.observe(self.on.leader_elected, self._on_leader_elected)
         self.framework.observe(self.on.register_user_action, self._on_register_user_action)
         self.framework.observe(
             self.on.promote_user_admin_action, self._on_promote_user_admin_action
@@ -210,15 +230,157 @@ class SynapseCharm(CharmBaseWithState):
             return
         self.reconcile(charm_state)
 
+    @inject_charm_state
+    def _trigger_unit_reconcile(self, _: ops.HookEvent, charm_state: CharmState) -> None:
+        """Reconcile this unit, without checking the main unit's Service again.
+
+        Args:
+            charm_state: The charm state.
+        """
+        self._reconcile_unit(charm_state)
+
+    def _on_update_status(self, event: ops.UpdateStatusEvent) -> None:
+        """Recheck the Service that routes to the main unit between reconciles.
+
+        The charm reconciles when something changes in Juju. Nothing changes there when the
+        Service is deleted or altered in Kubernetes, or when the leader couldn't put it in
+        place, so the leader rechecks here. An application that doesn't use the Service, and
+        has no recheck due, sends nothing to the Kubernetes API.
+
+        Args:
+            event: the update-status event.
+        """
+        recheck_at = typing.cast(typing.Optional[float], self._stored.main_service_recheck_at)
+        recheck_is_due = recheck_at is not None and time.time() >= recheck_at
+        if not self._uses_main_service and not recheck_is_due:
+            return
+        self._check_main_service(event, is_recheck=True)
+
+    def _on_leader_elected(self, event: ops.LeaderElectedEvent) -> None:
+        """Check the Service that routes to the main unit when this unit becomes the leader.
+
+        A recheck that the last leader owed is kept on that unit, so the new leader doesn't
+        know about it.
+
+        Args:
+            event: the leader-elected event.
+        """
+        self._check_main_service(event, is_recheck=False)
+
+    def _check_main_service(self, event: ops.HookEvent, is_recheck: bool) -> None:
+        """Check the Service outside a reconcile, and reconcile this unit if its address changed.
+
+        Args:
+            event: the event that asks for the check.
+            is_recheck: whether this is the recheck on update-status.
+        """
+        service_ip = self._main_service_ip
+        self._reconcile_main_service(is_recheck=is_recheck)
+        if self._main_service_ip != service_ip:
+            # NGINX on this unit follows the change in this hook, and the main unit publishes
+            # its IP again when the Service is gone. The other units do this when the peer
+            # relation tells them about the change. The decorator passes the charm state.
+            self._trigger_unit_reconcile(event)  # pylint: disable=no-value-for-parameter
+
+    @property
+    def _main_service_ip(self) -> str | None:
+        """Get the cluster IP of the Service that routes to the main unit.
+
+        Returns:
+            The cluster IP that the leader published, or None if the units don't use the Service.
+        """
+        if not self.peer_relation:
+            return None
+        return self.peer_relation.data[self.app].get(MAIN_SERVICE_IP_KEY) or None
+
+    @property
+    def _uses_main_service(self) -> bool:
+        """Check if the units reach the main unit through its Service.
+
+        Returns:
+            True if the leader published the cluster IP of the Service.
+        """
+        return self._main_service_ip is not None
+
+    def _reconcile_main_service(self, is_recheck: bool = False) -> None:
+        """Keep the Service that routes to the main unit, and tell the units to use it.
+
+        The leader publishes the cluster IP of the Service in the peer relation. The units send
+        the main unit's requests to that IP while it is there, and a change of the IP makes them
+        reconcile and restart NGINX with the new one.
+
+        Creating the Service needs a trusted application. Without trust, the units keep sending
+        requests to the main unit's pod address and follow it through its IP in the peer
+        relation, as before.
+
+        A refusal in a reconcile is rechecked once, on the first update-status that comes
+        MAIN_SERVICE_RECHECK_DELAY seconds later or more. Juju grants the permission apart from
+        the hook that ``juju trust`` fires, so that hook can come first and be refused. A
+        failure of the Kubernetes API is rechecked on every update-status until it answers.
+
+        Args:
+            is_recheck: whether this is the recheck on update-status, and not a reconcile.
+        """
+        if not self.unit.is_leader() or not self.peer_relation:
+            self._stored.main_service_recheck_at = None
+            return
+        app_data = self.peer_relation.data[self.app]
+        try:
+            cluster_ip = self._main_service.ensure()
+        except MainServiceNotPermittedError:
+            self._stored.main_service_recheck_at = (
+                None if is_recheck else time.time() + MAIN_SERVICE_RECHECK_DELAY
+            )
+            # An application that was never trusted is a supported deployment, and the recheck
+            # repeats what its reconcile logged. One that used the Service and lost it changes
+            # how its units reach the main unit.
+            if MAIN_SERVICE_IP_KEY in app_data:
+                level = logging.WARNING
+            else:
+                level = logging.DEBUG if is_recheck else logging.INFO
+            logger.log(
+                level,
+                "Not allowed to create the Service %s, so the units follow the main unit "
+                "through the peer relation. The Service needs a trusted application, and trust "
+                "gives the charm full access to the cluster: juju trust %s --scope=cluster",
+                self._main_service.name,
+                self.app.name,
+            )
+            app_data.pop(MAIN_SERVICE_IP_KEY, None)
+            return
+        except MainServiceConflictError as exc:
+            self._stored.main_service_recheck_at = None
+            logger.error("%s, so the units follow the main unit through the peer relation", exc)
+            app_data.pop(MAIN_SERVICE_IP_KEY, None)
+            return
+        except MainServiceError as exc:
+            self._stored.main_service_recheck_at = time.time()
+            logger.warning(
+                "Unable to check the Service %s, leaving the units as they are until the next "
+                "update-status: %s",
+                self._main_service.name,
+                exc,
+            )
+            return
+        self._stored.main_service_recheck_at = None
+        if app_data.get(MAIN_SERVICE_IP_KEY) != cluster_ip:
+            logger.info("Using the Service %s at %s", self._main_service.name, cluster_ip)
+            app_data[MAIN_SERVICE_IP_KEY] = cluster_ip
+
     def _publish_main_unit_ip(self) -> None:
-        """Publish the main unit's IP in the peer relation.
+        """Publish the main unit's IP in the peer relation, unless its Service is used.
 
         NGINX on every unit looks up the main unit's address only when it starts. When the main
         unit's pod is replaced, it gets a new IP, and the other units keep sending requests to
         the old one. Publishing the new IP changes the peer relation data, which makes the other
         units reconcile and restart NGINX, so they look up the address again.
+
+        With the Service, the other units have nothing to follow, so the IP is removed.
         """
         if not self.is_main or not self.peer_relation:
+            return
+        if self._uses_main_service:
+            self.peer_relation.data[self.unit].pop(MAIN_UNIT_IP_KEY, None)
             return
         try:
             binding = self.model.get_binding(self.peer_relation)
@@ -239,6 +401,18 @@ class SynapseCharm(CharmBaseWithState):
         """Reconcile Synapse configuration with charm state.
 
         This is the main entry for changes that require a restart.
+
+        Args:
+            charm_state: Instance of CharmState.
+            maintenance_status: message to display during the reconcile.
+        """
+        self._reconcile_main_service()
+        self._reconcile_unit(charm_state, maintenance_status)
+
+    def _reconcile_unit(
+        self, charm_state: CharmState, maintenance_status: str = "Configuring Synapse"
+    ) -> None:
+        """Reconcile this unit with the charm state and with the address of the main unit.
 
         Args:
             charm_state: Instance of CharmState.
@@ -295,10 +469,27 @@ class SynapseCharm(CharmBaseWithState):
                 )
         unit_number = self.unit.name.split("/")[1]
         pebble.reconcile(charm_state, container, is_main=self.is_main, unit_number=unit_number)
-        pebble.restart_nginx(container, self._get_unit_address(MAIN_UNIT_ID))
+        pebble.restart_nginx(container, self._get_main_address())
         if self.peer_relation:
             signing_key.write_to_secret(self.peer_relation, self, charm_state, container)
             macaroon_key.write_to_secret(self.peer_relation, self, charm_state, container)
+
+    def _get_main_address(self) -> str:
+        """Get the address that NGINX sends the main unit's requests to.
+
+        NGINX looks up a name only when it starts, and doesn't start if the lookup fails. The
+        cluster IP needs no lookup, and it stays the same for as long as the Service exists.
+
+        Returns:
+            The cluster IP of the Service if the units use it, the main unit's pod address
+            otherwise. The main unit always gets its pod address, so it doesn't reach itself
+            through the Service.
+        """
+        service_ip = self._main_service_ip
+        if service_ip and not self.is_main:
+            # NGINX needs brackets around an IPv6 address that is followed by a port.
+            return f"[{service_ip}]" if ":" in service_ip else service_ip
+        return self._get_unit_address(MAIN_UNIT_ID)
 
     def _get_unit_address(self, unit_id: int) -> str:
         """Get unit address.
