@@ -23,6 +23,9 @@ import synapse
 from charm import SynapseCharm
 from s3_parameters import S3Parameters
 
+# Importing the fixture here applies it to every test below this directory.
+from tests.fake_kubernetes import kubernetes_fixture  # noqa: F401 pylint: disable=unused-import
+
 TEST_SERVER_NAME = "server-name-configured.synapse.com"
 
 
