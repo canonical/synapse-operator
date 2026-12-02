@@ -104,6 +104,19 @@ parts:
         stage-snaps:
             - aws-cli
             - mjolnir/latest/edge
+        # pip3 in override-build is the staged pip (craft-parts puts the part's
+        # install dir first on PATH), so python3-pip stays staged for the build
+        # but is kept out of the image.
+        prime:
+            - -usr/bin/pip
+            - -usr/bin/pip3
+            - -usr/bin/pip3.12
+            - -usr/lib/python3/dist-packages/pip
+            - -usr/lib/python3/dist-packages/pip-*.dist-info
+            - -usr/share/doc/python3-pip
+            - -usr/share/lintian/overrides/python3-pip
+            - -usr/share/man/man1/pip.1.gz
+            - -usr/share/man/man1/pip3.1.gz
         plugin: nil
         source: https://github.com/element-hq/synapse/
         source-type: git
