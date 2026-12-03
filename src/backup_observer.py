@@ -22,7 +22,7 @@ S3_CANNOT_ACCESS_BUCKET = "Backup: S3 bucket does not exist or cannot be accesse
 S3_INVALID_CONFIGURATION = "Backup: S3 configuration is invalid"
 
 
-class BackupObserver(Object):
+class BackupObserver(Object):  # pylint: disable=too-few-public-methods
     """The S3 backup relation observer."""
 
     _S3_RELATION_NAME = "backup"
