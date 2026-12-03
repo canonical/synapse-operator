@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-02
+
+- Terraform: the charm and product modules accept Juju provider 1.x from 1.2 on (was 1.2.0 only), so a deployment can use provider 1.5 or later, which reads applications on Ubuntu 26.04 such as Valkey.
+
 ## 2026-02-10
 
 - Update tutorial and add workflow to test the tutorial using Spread.
