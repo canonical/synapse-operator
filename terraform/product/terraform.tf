@@ -10,7 +10,7 @@ terraform {
     }
     juju = {
       source  = "juju/juju"
-      version = "~> 1.2"
+      version = ">= 1.2.0, < 2.0.0"
     }
   }
 }
