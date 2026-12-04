@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-04
+
+- Fix the moderation service, which failed to start with Draupnir 3.2.0. The Draupnir snap moved its start script, and the charm now runs it from the new path.
+
 ## 2026-02-10
 
 - Update tutorial and add workflow to test the tutorial using Spread.

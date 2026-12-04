@@ -6,6 +6,7 @@
 
 import logging
 import re
+import socket
 import typing
 from secrets import token_hex
 
@@ -35,27 +36,44 @@ S3_MEDIA_INTEGRATOR_APP_NAME = "s3-integrator-media"
 S3_BACKUP_INTEGRATOR_APP_NAME = "s3-integrator-backup"
 SYNAPSE_S3_APP_NAME = "synapse-s3"
 
+# The S3 store is the MicroCeph radosgw that s3-installation.sh sets up on the
+# test host. radosgw only accepts the keys of an existing user, so these are
+# the keys of the user that script creates.
+S3_PORT = 7480
+S3_CREDENTIALS = {
+    "access-key": "my-lovely-key",
+    "secret-key": "this-is-very-secret",
+}
+
 logger = logging.getLogger(__name__)
 
 
-@pytest.fixture(scope="module", name="localstack_address")
-def localstack_address_fixture(pytestconfig: Config):
-    """Provides localstack IP address to be used in the integration test."""
-    address = pytestconfig.getoption("--localstack-address")
-    if not address:
-        raise ValueError("--localstack-address argument is required for selected test cases")
-    yield address
+def _host_ip() -> str:
+    """Return the host's primary IP address, which the pods of the test model can reach.
+
+    Connecting a UDP socket sends nothing. It only makes the kernel choose the
+    address the host would use to reach the internet.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+
+
+@pytest.fixture(scope="module", name="s3_address")
+def s3_address_fixture(pytestconfig: Config):
+    """Provide the address of the S3 store: --s3-address, or the host's primary IP address."""
+    yield pytestconfig.getoption("--s3-address") or _host_ip()
 
 
 @pytest.fixture(scope="module", name="s3_backup_configuration")
-def s3_backup_configuration_fixture(localstack_address: str) -> dict:
+def s3_backup_configuration_fixture(s3_address: str) -> dict:
     """Return the S3 configuration to use for backups
 
     Returns:
         The S3 configuration as a dict
     """
     return {
-        "endpoint": f"http://{localstack_address}:4566",
+        "endpoint": f"http://{s3_address}:{S3_PORT}",
         "bucket": "backups-bucket",
         "path": "/synapse",
         "region": "us-east-1",
@@ -64,16 +82,13 @@ def s3_backup_configuration_fixture(localstack_address: str) -> dict:
 
 
 @pytest.fixture(scope="module", name="s3_backup_credentials")
-def s3_backup_credentials_fixture(localstack_address: str) -> dict:
+def s3_backup_credentials_fixture() -> dict:
     """Return the S3 AWS credentials to use for backups
 
     Returns:
         The S3 credentials as a dict
     """
-    return {
-        "access-key": token_hex(16),
-        "secret-key": token_hex(16),
-    }
+    return dict(S3_CREDENTIALS)
 
 
 @pytest.fixture(scope="function", name="boto_s3_client")
@@ -121,14 +136,14 @@ def s3_backup_bucket_fixture(
 
 
 @pytest.fixture(scope="function", name="s3_media_configuration")
-def s3_media_configuration_fixture(localstack_address: str) -> dict:
+def s3_media_configuration_fixture(s3_address: str) -> dict:
     """Return the S3 configuration to use for media
 
     Returns:
         The S3 configuration as a dict
     """
     return {
-        "endpoint": f"http://{localstack_address}:4566",
+        "endpoint": f"http://{s3_address}:{S3_PORT}",
         "bucket": "synapse-media-bucket",
         "path": "/media",
         "region": "us-east-1",
@@ -137,16 +152,13 @@ def s3_media_configuration_fixture(localstack_address: str) -> dict:
 
 
 @pytest.fixture(scope="module", name="s3_media_credentials")
-def s3_media_credentials_fixture(localstack_address: str) -> dict:
+def s3_media_credentials_fixture() -> dict:
     """Return the S3 AWS credentials to use for media
 
     Returns:
         The S3 credentials as a dict
     """
-    return {
-        "access-key": token_hex(16),
-        "secret-key": token_hex(16),
-    }
+    return dict(S3_CREDENTIALS)
 
 
 @pytest.fixture(scope="function", name="boto_s3_media_client")
