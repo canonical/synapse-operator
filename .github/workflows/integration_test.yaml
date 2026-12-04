@@ -29,6 +29,12 @@ jobs:
     if: needs.check-changes.outputs.run_tests == 'true'
     needs: check-changes
     uses: canonical/operator-workflows/.github/workflows/integration_test.yaml@main
+    # The token is read-only unless a job asks for more. The build job pushes
+    # the rock to ghcr.io for the test jobs to pull, which needs
+    # packages: write.
+    permissions:
+      contents: read
+      packages: write
     secrets: inherit
     with:
       extra-arguments: -x --localstack-address 172.17.0.1
