@@ -132,7 +132,7 @@ markers = [
   "requires_secrets: mark tests that require external secrets",
   "cos: mark tests that require a COS integration",
   "nginx: mark tests that require an nginx integration",
-  "s3: mark tests that require an s3 integration (via localstack)",
+  "s3: mark tests that require an s3 integration (via MicroCeph)",
   "irc: mark tests that require an irc integration",
 ]
 

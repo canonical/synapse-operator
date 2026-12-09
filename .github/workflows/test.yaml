@@ -6,6 +6,12 @@ on:
 jobs:
   unit-tests:
     uses: canonical/operator-workflows/.github/workflows/test.yaml@main
+    # The token is read-only unless a job asks for more. "Check libraries" sets
+    # a "Libraries: ..." label on the pull request, which needs
+    # pull-requests: write.
+    permissions:
+      contents: read
+      pull-requests: write
     secrets: inherit
     with:
       self-hosted-runner: false

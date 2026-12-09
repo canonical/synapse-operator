@@ -22,4 +22,11 @@ def pytest_addoption(parser: Parser) -> None:
         default=False,
         help="This parameter will skip deploy of Synapse and PostgreSQL",
     )
-    parser.addoption("--localstack-address", action="store")
+    parser.addoption(
+        "--s3-address",
+        action="store",
+        help=(
+            "Address of the S3 store (the MicroCeph radosgw that s3-installation.sh sets up)."
+            " Defaults to the host's primary IP address"
+        ),
+    )

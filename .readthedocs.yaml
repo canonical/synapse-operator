@@ -1,0 +1,18 @@
+# Copyright 2026 Canonical Ltd.
+# See LICENSE file for licensing details.
+
+# Read the Docs configuration file
+# See https://docs.readthedocs.io/en/stable/config-file/v2.html for details
+
+# The Read the Docs project builds the Sphinx documentation on track/1.
+# This branch has no Sphinx project, so every build is cancelled: exit code 183
+# cancels the build and reports the pull request status as successful.
+# https://docs.readthedocs.com/platform/stable/guides/build/skip-or-cancel-builds.html
+# build.commands, unlike build.jobs, needs no sphinx or mkdocs key.
+
+version: 2
+
+build:
+  os: ubuntu-24.04
+  commands:
+    - exit 183

@@ -607,7 +607,9 @@ def _moderation_pebble_layer() -> ops.pebble.LayerDict:
             "moderation": {
                 "override": "replace",
                 "summary": "Moderation service",
-                "command": f"/draupnir-entrypoint.sh {command_params}",
+                # The rock stages the draupnir snap, which keeps Draupnir and
+                # its start script under /draupnir since Draupnir 3.2.0.
+                "command": f"/draupnir/draupnir-entrypoint.sh {command_params}",
                 "startup": "enabled",
             },
         },
