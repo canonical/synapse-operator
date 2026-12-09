@@ -8,13 +8,11 @@
 # This branch has no Sphinx project, so every build is cancelled: exit code 183
 # cancels the build and reports the pull request status as successful.
 # https://docs.readthedocs.com/platform/stable/guides/build/skip-or-cancel-builds.html
+# build.commands, unlike build.jobs, needs no sphinx or mkdocs key.
 
 version: 2
 
 build:
   os: ubuntu-24.04
-  tools:
-    python: "3.12"
-  jobs:
-    post_checkout:
-      - exit 183
+  commands:
+    - exit 183
