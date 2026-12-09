@@ -3,6 +3,9 @@
 ## 2026-12-04
 
 - Fix the moderation service, which failed to start with Draupnir 3.2.0. The Draupnir snap moved its start script, and the charm now runs it from the new path.
+## 2026-12-02
+
+- Terraform: the charm and product modules accept Juju provider 1.x from 1.2 on (was 1.2.0 only), so a deployment can use provider 1.5 or later, which reads applications on Ubuntu 26.04 LTS.
 
 ## 2026-02-10
 
