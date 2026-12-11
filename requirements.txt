@@ -1,7 +1,7 @@
 boto3 ==1.44.9
 cosl ==1.10.3
 cryptography ==50.0.2
-deepdiff ==9.1.0
+deepdiff ==9.3.0
 dpcharmlibs-interfaces ==1.2.2
 email-validator ==2.4.0
 # The HTTP client of lightkube, which main_service imports for its errors and timeout.
