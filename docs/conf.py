@@ -242,7 +242,6 @@ html_js_files = [
     "js/overwrite_links.js",
 ]
 
-<<<<<<< before updating
 # A reST snippet appended to every source file.
 rst_epilog = """
 .. include:: /reuse/links.txt
