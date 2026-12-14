@@ -249,6 +249,12 @@ rst_epilog = """
 .. include:: /reuse/substitutions.txt
 """
 
+# A reST snippet appended to every source file.
+rst_epilog = """
+.. include:: /reuse/links.txt
+.. include:: /reuse/substitutions.txt
+"""
+
 # Workaround for https://github.com/canonical/canonical-sphinx/issues/34
 if "discourse_prefix" not in html_context and "discourse" in html_context:
     html_context["discourse_prefix"] = f"{html_context['discourse']}/t/"
@@ -257,7 +263,7 @@ if "discourse_prefix" not in html_context and "discourse" in html_context:
 if os.path.exists("./reuse/substitutions.yaml"):
     with open("./reuse/substitutions.yaml", "r") as fd:
         myst_substitutions = yaml.safe_load(fd.read())
-=======
+
 # Applies the Canonical PDF styling and configuration
 set_modern_pdf_config = True
 
@@ -265,7 +271,6 @@ set_modern_pdf_config = True
 # rst_prolog = """
 # .. |charm| replace:: MyCharm
 # """
->>>>>>> after updating
 
 # Intersphinx mappings for cross-referencing external documentation.
 intersphinx_mapping = {
