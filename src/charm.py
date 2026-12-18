@@ -77,7 +77,7 @@ MAIN_SERVICE_RECHECK_DELAY = 120
 MAIN_UNIT_IP_KEY = "main-unit-ip"
 REDIS_RELATION_NAME = "redis"
 # This constant is updated by Renovate.
-SYNAPSE_VERSION = "1.165.0"
+SYNAPSE_VERSION = "1.167.1"
 S3_CANNOT_ACCESS_BUCKET = "Media: S3 bucket does not exist or cannot be accessed"
 S3_INVALID_CONFIGURATION = "Media: S3 configuration is invalid"
 

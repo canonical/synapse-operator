@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Each revision is versioned by the date of the revision.
 
+## 2026-12-18
+
+- Updated Synapse to 1.167.1, a security release that fixes several vulnerabilities, including room authorisation bypass and event forgery over federation.
+
 ## 2026-11-23
 
 - Added a Kubernetes Service that routes to the main unit's pod. When the application is trusted (`juju trust <application> --scope=cluster`), NGINX on the other units sends the main unit's requests to the cluster IP of this Service, `<application>-main-unit`. The Service keeps its address when the pod is replaced, so the other units no longer restart NGINX to follow the main unit. The leader checks the Service again on every `update-status` hook and puts it back if it was deleted or changed. Trust gives the charm full access to the cluster. Without trust, nothing changes.
