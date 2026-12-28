@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
-_commit: 627bc66
+_commit: 9f4ca0f
 _src_path: gh:canonical/platform-engineering-documentation-files.git
 author: Canonical Ltd.
 docs_host: canonical.com
@@ -7,6 +7,10 @@ github_url: https://github.com/canonical/synapse-operator
 html_favicon: ''
 license_name: Apache-2.0
 license_url: https://github.com/canonical/synapse-operator/blob/track/1/LICENSE
+link1_URL: ''
+link1_name: ''
+link2_URL: ''
+link2_name: ''
 linkcheck_timeout: 30
 llms_txt_description: Documentation for the Synapse charm, a Juju charm that deploys
     and manages Synapse, a Matrix homeserver, on Kubernetes. It covers deployment,
